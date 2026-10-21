@@ -173,3 +173,66 @@ main.wide{max-width:1600px}
 .rc-notes{font-size:11px;font-weight:700}
 .rc-foot{font:italic 700 13px Georgia,serif}
 .rc-tiny{font-size:10px;font-weight:700}
+
+/* v1.4.0 Sales hisaab (sirf malik): calendar range, din/ghanta/mahina chart, top items, din-wise bills */
+:root{--bar:#2f66b8;--bar2:#1e4a8a;--bardim:#c5d3ea;--track:#e6edf8;--grid:#e3e8f0;--base:#b6c2d6}
+.rep{max-width:1280px;margin:0 auto}
+.rfil{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end}
+.rpre{display:flex;gap:6px;flex-wrap:wrap}
+.rpre button{border-radius:999px;min-height:38px;padding:4px 14px;font-size:14px;font-weight:600}
+.rcal{display:flex;gap:8px;flex-wrap:wrap}
+.rcal label{margin:0;font-size:13px;font-weight:600;color:#33415a}
+.rcal input{width:auto;min-width:150px;min-height:42px;padding:6px 10px;border-width:2px;font-size:15px}
+.rnote{background:#fff7e0;border:1px solid #f0d58a;color:#6b4e00;border-radius:12px;padding:8px 12px;margin-bottom:10px;font-size:14px}
+.rrange{font-weight:700;color:var(--c);margin:2px 2px 8px;font-size:15px}
+.rstat{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.rcols{display:grid;gap:10px;margin-top:10px}
+@media(min-width:1000px){.rcols{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:start}}
+.rcol{display:grid;gap:10px;align-content:start;min-width:0}
+.rcol .box{margin:0;scroll-margin-top:140px;min-width:0}
+.chH{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;color:var(--c)}
+.chH small{font-size:12px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:32px;padding:2px 12px;font-size:13px}
+.hint{font-size:12px;color:var(--muted);margin:8px 2px 0}
+/* bar chart (HTML/CSS) */
+.bchart{position:relative;padding-left:40px;user-select:none;-webkit-user-select:none}
+.bchart .plot{position:relative;height:190px;margin-top:20px}
+.bchart .gl{position:absolute;left:0;right:0;height:0;border-top:1px solid var(--grid)}
+.bchart .gl:first-child{border-top-color:var(--base)}
+.bchart .gl span{position:absolute;right:calc(100% + 6px);top:-8px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bchart .cols{position:absolute;inset:0;display:flex}
+.bchart .col{flex:1 1 0;min-width:0;min-height:0;height:100%;padding:0 1px;margin:0;border:0;border-radius:6px 6px 0 0;background:transparent;display:flex;align-items:flex-end;justify-content:center;cursor:pointer}
+.bchart .col:hover,.bchart .col.on{background:rgba(47,102,184,.07)}
+.bchart .bar{position:relative;display:block;width:min(24px,76%);background:var(--bar);border-radius:4px 4px 0 0}
+.bchart .col:hover .bar,.bchart .col.on .bar,.bchart .col:focus-visible .bar{background:var(--bar2)}
+.bchart .col.dim .bar{background:var(--bardim)}
+.bchart .col.sel .bar{background:var(--bar2)}
+.bchart .col.wait .bar{opacity:.35}
+.bchart .cap{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:3px;font-style:normal;font-size:11px;font-weight:700;color:var(--txt);white-space:nowrap}
+.bchart .xax{display:flex;height:18px;margin-top:4px}
+.bchart .xax span{flex:1 1 0;min-width:0;text-align:center;font-size:11px;color:var(--muted);white-space:nowrap;overflow:visible}
+.waiting .bchart{opacity:.6}
+#vtip{position:fixed;z-index:45;pointer-events:none;background:#15202e;color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;line-height:1.35;max-width:260px;box-shadow:0 6px 18px rgba(0,0,0,.22)}
+#vtip b{display:block;font-size:15px} #vtip span{opacity:.85}
+.mtab{font-size:14px} .mtab td.n,.mtab th.n{font-variant-numeric:tabular-nums}
+.mtab tr.selr td{background:#eef3fb;font-weight:700}
+/* top items */
+.tops{display:grid}
+.trow{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:4px 8px;align-items:center;padding:8px 2px;border-bottom:1px solid var(--line)}
+.trow:last-child{border-bottom:0}
+.tr{width:24px;height:24px;border-radius:50%;background:var(--track);color:var(--c);font-size:12px;font-weight:700;display:grid;place-items:center}
+.tn{font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.tv{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums} .tv b{display:block} .tv small{color:var(--muted);font-size:12px}
+.tb{grid-column:2/-1;height:8px;border-radius:4px;background:var(--track);overflow:hidden}
+.tb i{display:block;height:100%;border-radius:4px;background:var(--bar)}
+/* din-wise list */
+.dayBox{border-bottom:1px solid var(--line)} .dayBox:last-child{border-bottom:0}
+.dayBox.open{background:#f6f8fc;border-radius:10px}
+.dayRow{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;text-align:left;border:0;border-radius:10px;padding:10px 8px;background:transparent;min-height:54px}
+.dayRow:hover{background:#eef3fb}
+.dayRow small{display:block;color:var(--muted);font-size:13px}
+.dayRow .dr{display:flex;gap:10px;align-items:center;white-space:nowrap}
+.dayRow .dr b{color:var(--c)} .dayRow i{font-style:normal;color:var(--muted);font-size:13px}
+.dayBills{margin:0 6px 8px;background:#fff;border:1px solid var(--line);border-radius:10px}
+.dayBills .empty{padding:16px 10px}

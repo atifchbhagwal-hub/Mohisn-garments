@@ -1,9 +1,9 @@
-// Mohsin Garments POS — v1.3.0
-// Sale (cash), items with size/color variants, categories, sales history, receipt print/share.
-import { firebaseConfig, OWNER_EMAILS, SHOP_ID } from './config.js?v=1.3.0';
+// Mohsin Garments POS — v1.4.0
+// Sale (cash), items with size/color variants, categories, sales history + sales hisaab (charts), receipt print/share.
+import { firebaseConfig, OWNER_EMAILS, SHOP_ID } from './config.js?v=1.4.0';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signInAnonymously, signOut } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js';
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, deleteDoc, onSnapshot, runTransaction, query, where, orderBy, limit } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, deleteDoc, onSnapshot, runTransaction, query, where, orderBy, limit, getDocsFromServer, getDocsFromCache } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js';
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -96,8 +96,9 @@ onAuthStateChanged(auth, async u => {
 function listen() {
   stops.push(onSnapshot(col('items'), s => { items = s.docs.map(d => ({ ...d.data(), id: d.id })); render(); }, e => $('status').textContent = 'Items: ' + e.message));
   stops.push(onSnapshot(col('categories'), s => { cats = s.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => a.name.localeCompare(b.name)); render(); }));
-  // pichle 30 din ki sales: "zyada bikne wale" ke liye; aaj ki sales isi mein se
-  stops.push(onSnapshot(query(col('sales'), where('date', '>=', daysAgo(30))), s => {
+  // pichle 30 din ki sales: "zyada bikne wale" ke liye; aaj ki sales isi mein se. Sales hisaab bhi in dinon ke liye isi ko live use karta hai.
+  salesWinFrom = daysAgo(30);
+  stops.push(onSnapshot(query(col('sales'), where('date', '>=', salesWinFrom)), s => {
     sales30 = s.docs.map(d => ({ ...d.data(), id: d.id }));
     sales = sales30.filter(x => x.date === today()).sort((a, b) => b.at - a.at);
     if (view === 'history') render(); else if (view === 'sale') paintTop();
@@ -110,15 +111,16 @@ document.querySelector('.nav').onclick = e => { const b = e.target.closest('[dat
 function route(v) {
   if (!isOwner() && ['items', 'cats', 'settings'].includes(v)) v = 'sale';
   view = v;
-  $('main').classList.toggle('wide', v === 'sale');
+  hideTip();
+  $('main').classList.toggle('wide', v === 'sale' || (v === 'history' && isOwner()));
   document.querySelectorAll('.nav [data-view]').forEach(b => b.classList.toggle('selected', b.dataset.view === v));
-  $('title').textContent = { sale: 'Sale', history: 'Aaj ki Sales', items: 'Items', cats: 'Categories', settings: 'Settings' }[v];
+  $('title').textContent = { sale: 'Sale', history: isOwner() ? 'Sales hisaab' : 'Aaj ki Sales', items: 'Items', cats: 'Categories', settings: 'Settings' }[v];
   render();
 }
 function render() {
   const m = $('main');
   if (view === 'sale') renderSale(m);
-  else if (view === 'history') renderHistory(m);
+  else if (view === 'history') { if (isOwner()) renderReport(m); else renderHistory(m); }
   else if (view === 'items') renderItems(m);
   else if (view === 'cats') renderCats(m);
   else if (view === 'settings') renderSettings(m);
@@ -456,6 +458,304 @@ async function voidSale(id) {
   } catch (e) { toast('Nahi hua: ' + e.message); }
 }
 
+// ---------- SALES HISAAB (sirf malik) — v1.4.0 ----------
+// Calendar se "kahan se → kahan tak", din-wise / ghanta-wise / mahina-wise chart, zyada bikne wale items, din-wise bills.
+// Pichle 30 din: live sales30 se. Us se purane din: Firestore se EK dafa (getDocsFromServer) la kar din-wise jor
+// localStorage (dayAgg) mein — har dafa poori sale dobara nahi parhni padti (Firestore reads bachte hain), offline bhi nazar aata hai.
+const APP_START = '2026-09-01';                  // is se pehle koi sale nahi — in dinon ke liye Firestore se kuch nahi mangwate
+const WD = ['Itwar', 'Peer', 'Mangal', 'Budh', 'Jumeraat', 'Juma', 'Hafta'];
+const MN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const ds2d = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+const d2ds = d => { const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+const addDays = (s, n) => { const d = ds2d(s); d.setDate(d.getDate() + n); return d2ds(d); };
+const listDays = (a, b) => { const out = []; for (let s = a; s <= b && out.length < 2000; s = addDays(s, 1)) out.push(s); return out; };
+const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return d2ds(new Date(y, m, 0, 12)); };        // ym = 'YYYY-MM'
+const monthAdd = (ym, n) => { const [y, m] = ym.split('-').map(Number); return d2ds(new Date(y, m - 1 + n, 1, 12)).slice(0, 7); };
+const dayName = (s, yr) => { const d = ds2d(s); return `${WD[d.getDay()]}, ${d.getDate()} ${MN[d.getMonth()]}${yr ? ' ' + d.getFullYear() : ''}`; };
+const dateName = s => { const d = ds2d(s); return `${d.getDate()} ${MN[d.getMonth()]} ${d.getFullYear()}`; };
+const monName = ym => `${MN[Number(ym.slice(5)) - 1]} ${ym.slice(0, 4)}`;
+const r1 = x => String(Math.round(x * 10) / 10);
+const compact = n => { n = Number(n) || 0; const a = Math.abs(n); return a >= 1e7 ? r1(n / 1e7) + 'Cr' : a >= 1e5 ? r1(n / 1e5) + 'L' : a >= 1e3 ? r1(n / 1e3) + 'K' : String(Math.round(n)); };
+const niceMax = v => { if (!(v > 0)) return 0; const e = 10 ** Math.floor(Math.log10(v)); for (const f of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (f * e >= v - 1e-9) return f * e; return 10 * e; };
+
+let salesWinFrom = daysAgo(30);                  // sales30 listener isi tareekh se shuru (listen() set karta hai)
+const AGG_KEY = 'mg-dayagg-v1:' + SHOP_ID;
+let dayAgg = {};                                 // { 'YYYY-MM-DD': [kul Rs, bills, pcs, { itemId: [naam, pcs, Rs] }] }
+try { dayAgg = JSON.parse(localStorage.getItem(AGG_KEY) || '{}') || {}; } catch { dayAgg = {}; }
+function saveAgg() {                             // device par sirf pichle ~15 mahine rakhein (memory mein sab rehta hai)
+  const keep = monthAdd(today().slice(0, 7), -15) + '-01', o = {};
+  for (const k in dayAgg) if (k >= keep) o[k] = dayAgg[k];
+  try { localStorage.setItem(AGG_KEY, JSON.stringify(o)); } catch {}
+}
+const ZERO = [0, 0, 0, {}];
+let liveAgg = {}, aggBusy = false, aggErr = '', aggProg = '', repHold = false;
+const dayBills = new Map();                      // purane din ke bills: array | 'wait' | 'err'
+const PRESETS = [['aaj', 'Aaj'], ['kal', 'Kal'], ['d7', '7 din'], ['d30', '30 din'], ['mah', 'Is mahina'], ['pmah', 'Pichla mahina']];
+let rep = { pre: 'aaj', from: today(), to: today(), sort: 'q', open: new Set([today()]), mTable: false };
+
+function presetRange(p) {
+  const t = today(), ym = t.slice(0, 7);
+  if (p === 'kal') return [daysAgo(1), daysAgo(1)];
+  if (p === 'd7') return [daysAgo(6), t];
+  if (p === 'd30') return [daysAgo(29), t];
+  if (p === 'mah') return [ym + '-01', t];
+  if (p === 'pmah') { const pm = monthAdd(ym, -1); return [pm + '-01', monthEnd(pm)]; }
+  return [t, t];
+}
+// sales docs → din-wise jor
+function aggOf(list) {
+  const out = {};
+  for (const s of list) {
+    if (!s || !s.date) continue;
+    const a = out[s.date] || (out[s.date] = [0, 0, 0, {}]);
+    a[0] = r2(a[0] + (Number(s.total) || 0)); a[1]++;
+    for (const l of s.lines || []) {
+      const q = Number(l.qty) || 0, k = l.itemId || ('n:' + (l.name || ''));
+      a[2] = r2(a[2] + q);
+      const t = a[3][k] || (a[3][k] = [l.name || '', 0, 0]);
+      t[1] = r2(t[1] + q); t[2] = r2(t[2] + q * (Number(l.rate) || 0) - (Number(l.disc) || 0));
+    }
+  }
+  return out;
+}
+// ek din ka hisaab; null = abhi load nahi hua
+function dayStat(d) {
+  if (d < APP_START || d > today()) return ZERO;
+  if (d >= salesWinFrom) return liveAgg[d] || ZERO;
+  return dayAgg[d] || null;
+}
+function sumDays(days) {
+  const r = { t: 0, b: 0, p: 0, items: new Map(), miss: 0 };
+  for (const d of days) {
+    const a = dayStat(d); if (!a) { r.miss++; continue; }
+    r.t += a[0]; r.b += a[1]; r.p += a[2];
+    for (const k in a[3]) { const [n, q, amt] = a[3][k]; const x = r.items.get(k) || { n, q: 0, amt: 0 }; x.q += q; x.amt += amt; if (!x.n) x.n = n; r.items.set(k, x); }
+  }
+  r.t = r2(r.t); r.p = r2(r.p);
+  return r;
+}
+// 30 din se purane jo din abhi device par nahi — mahina-wise tukde [pehla, aakhri]
+function oldChunks(from, to) {
+  const end = to < salesWinFrom ? to : addDays(salesWinFrom, -1), start = from < APP_START ? APP_START : from, out = [];
+  if (start > end) return out;
+  for (let ym = start.slice(0, 7); ym <= end.slice(0, 7); ym = monthAdd(ym, 1)) {
+    const a = ym + '-01' < start ? start : ym + '-01', b = monthEnd(ym) > end ? end : monthEnd(ym);
+    const miss = listDays(a, b).filter(d => !dayAgg[d]);
+    if (miss.length) out.push([miss[0], miss[miss.length - 1]]);
+  }
+  return out;
+}
+async function loadOld(chunks) {
+  if (aggBusy) return;
+  aggBusy = true; aggErr = '';
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      const [a, b] = chunks[i];
+      aggProg = `${i + 1}/${chunks.length}`;
+      const note = $('repNote'); if (note) note.textContent = `⏳ Purana hisaab internet se aa raha hai… (${aggProg})`;
+      const snap = await getDocsFromServer(query(col('sales'), where('date', '>=', a), where('date', '<=', b)));
+      const ag = aggOf(snap.docs.map(d => d.data()));
+      for (const d of listDays(a, b)) dayAgg[d] = ag[d] || ZERO;
+      saveAgg();
+    }
+  } catch (e) { aggErr = navigator.onLine ? (e.code || e.message || 'error') : 'offline'; }
+  aggBusy = false; aggProg = '';
+  if (view === 'history' && isOwner()) render();
+}
+window.addEventListener('online', () => { aggErr = ''; for (const [d, v] of dayBills) if (v === 'err') dayBills.delete(d); if (view === 'history' && isOwner()) render(); });
+// ek din ke bills: pichle 30 din → sales30, purane → Firestore se (din kholne par)
+function billsOf(d) {
+  if (d < APP_START || d > today()) return [];
+  if (d >= salesWinFrom) return sales30.filter(s => s.date === d).sort((a, b) => b.at - a.at);
+  return dayBills.get(d);
+}
+async function loadDayBills(d) {
+  if (dayBills.has(d)) return;
+  dayBills.set(d, 'wait');
+  const q = query(col('sales'), where('date', '==', d));
+  let docs = null;
+  try { docs = (await getDocsFromServer(q)).docs; }
+  catch { try { const c = await getDocsFromCache(q); if (!c.empty) docs = c.docs; } catch {} }
+  dayBills.set(d, docs ? docs.map(x => ({ ...x.data(), id: x.id })).sort((a, b) => b.at - a.at) : 'err');
+  if (view === 'history' && isOwner()) render();
+}
+const findSale = id => sales30.find(s => s.id === id) || [...dayBills.values()].flatMap(v => Array.isArray(v) ? v : []).find(s => s.id === id);
+
+// ---- chart (sirf HTML/CSS, koi library nahi — offline chale) ----
+// cols: [{ v, label, tip: 'value|detail', attr, sel, dim, wait }]
+function barChart(cols) {
+  const max = Math.max(0, ...cols.map(c => c.v)), top = niceMax(max);
+  const maxI = max > 0 ? cols.findIndex(c => c.v === max) : -1;
+  const grid = [0, 0.5, 1].map(f => `<div class="gl" style="bottom:${f * 100}%"><span>${top ? compact(top * f) : f ? '' : '0'}</span></div>`).join('');
+  return `<div class="bchart"><div class="plot">${grid}<div class="cols">${cols.map((c, i) => {
+    const h = top ? Math.min(100, c.v / top * 100) : 0, cap = c.v > 0 && (i === maxI || c.sel);
+    return `<button type="button" class="col${c.sel ? ' sel' : ''}${c.dim ? ' dim' : ''}${c.wait ? ' wait' : ''}" ${c.attr || ''} data-tip="${esc(c.tip)}" aria-label="${esc(String(c.tip).replace('|', ' — '))}"><span class="bar" style="height:${h}%">${cap ? `<i class="cap">${compact(c.v)}</i>` : ''}</span></button>`;
+  }).join('')}</div></div><div class="xax">${cols.map(c => `<span>${esc(c.label || '')}</span>`).join('')}</div></div>`;
+}
+function hourChart(d) {
+  const ttl = '📊 Ghanta-wise sale · ' + (d === today() ? 'Aaj' : dayName(d));
+  const list = billsOf(d);
+  if (list === undefined) loadDayBills(d);
+  if (!Array.isArray(list)) return { title: ttl, html: `<div class="empty">${list === 'err' ? '📴 Internet nahi — is din ke bills internet aane par nazar aayenge' : '⏳ Load ho raha hai…'}</div>` };
+  if (!list.length) return { title: ttl, html: '<div class="empty">Is din koi sale nahi</div>' };
+  const hrs = new Map();
+  for (const s of list) { const h = new Date(s.at).getHours(), x = hrs.get(h) || { t: 0, b: 0 }; x.t += Number(s.total) || 0; x.b++; hrs.set(h, x); }
+  const hs = [...hrs.keys()], h0 = Math.min(10, ...hs), h1 = Math.max(21, ...hs);
+  const h12 = h => (h % 12) || 12, ap = h => (h % 24) < 12 ? 'am' : 'pm';
+  const cols = [];
+  for (let h = h0; h <= h1; h++) {
+    const x = hrs.get(h) || { t: 0, b: 0 };
+    cols.push({ v: r2(x.t), label: (h - h0) % 2 === 0 ? h12(h) + ap(h) : '', tip: `Rs ${num(x.t)}|${h12(h)}${ap(h)} – ${h12(h + 1)}${ap(h + 1)} · ${x.b} bills` });
+  }
+  return { title: ttl, html: barChart(cols), hint: 'Bar par tap karein — us ghante ki sale nazar aayegi' };
+}
+function rangeChart(days) {
+  if (days.length === 1) return hourChart(days[0]);
+  if (days.length > 62) {                        // lambi muddat: mahina-wise
+    const ms = [...new Set(days.map(d => d.slice(0, 7)))];
+    const cols = ms.map(ym => { const S = sumDays(days.filter(d => d.startsWith(ym))); return { v: S.t, label: MN[Number(ym.slice(5)) - 1], wait: S.miss > 0, tip: `Rs ${num(S.t)}|${monName(ym)} · ${num(S.b)} bills · ${num(S.p)} pcs` }; });
+    return { title: '📊 Mahina-wise sale (is muddat mein)', html: barChart(cols), hint: 'Bar par tap karein — us mahine ki sale nazar aayegi' };
+  }
+  const n = days.length, k = Math.ceil(n / (innerWidth < 600 ? 8 : 16));
+  let first = true;
+  const cols = days.map((d, i) => {
+    const a = dayStat(d), dt = ds2d(d), show = (n - 1 - i) % k === 0;
+    const label = show ? (first || dt.getDate() === 1 ? `${dt.getDate()} ${MN[dt.getMonth()]}` : String(dt.getDate())) : '';
+    if (show) first = false;
+    return { v: a ? a[0] : 0, wait: !a, label, tip: a ? `Rs ${num(a[0])}|${dayName(d)} · ${num(a[1])} bills · ${num(a[2])} pcs` : `…|${dayName(d)} · load ho raha hai` };
+  });
+  return { title: '📊 Din-wise sale', html: barChart(cols), hint: 'Bar par tap karein — us din ki sale nazar aayegi' };
+}
+function monthBox() {
+  const t = today(), cur = t.slice(0, 7), ms = [];
+  for (let i = 11; i >= 0; i--) ms.push(monthAdd(cur, -i));
+  const fm = rep.from.slice(0, 7);
+  const selM = fm === rep.to.slice(0, 7) && rep.from === fm + '-01' && (rep.to === monthEnd(fm) || (fm === cur && rep.to === t)) ? fm : '';
+  const data = ms.map(ym => ({ ym, S: sumDays(listDays(ym + '-01', ym === cur ? t : monthEnd(ym))) }));
+  const wait = data.some(x => x.S.miss > 0);
+  const body = rep.mTable
+    ? `<table class="mtab"><thead><tr><th>Mahina</th><th class="n">Bills</th><th class="n">Pieces</th><th class="n">Sale (Rs)</th></tr></thead><tbody>${data.slice().reverse().map(({ ym, S }) => `<tr${ym === selM ? ' class="selr"' : ''}><td>${monName(ym)}</td><td class="n">${num(S.b)}</td><td class="n">${num(S.p)}</td><td class="n"><b>${num(S.t)}</b></td></tr>`).join('')}</tbody></table>`
+    : barChart(data.map(({ ym, S }) => ({ v: S.t, label: MN[Number(ym.slice(5)) - 1], attr: `data-mon="${ym}"`, sel: ym === selM, dim: !!selM && ym !== selM, wait: S.miss > 0, tip: `Rs ${num(S.t)}|${monName(ym)} · ${num(S.b)} bills · ${num(S.p)} pcs${S.miss ? ' · load ho raha hai' : ''}` })));
+  return `<section class="box${wait ? ' waiting' : ''}" id="mCard"><div class="chH"><b>📅 Mahina-wise sale · 12 mahine</b><button type="button" class="x" id="mTab">${rep.mTable ? '📊 Chart' : '📋 Table'}</button></div>${body}
+    <p class="hint">${rep.mTable ? '' : 'Mahine par tap karein — us mahine ka poora hisaab upar aa jayega. '}<button type="button" class="link" id="aggFresh">↻ Purana hisaab taaza karein</button></p></section>`;
+}
+function topBox(S) {
+  const arr = [...S.items].map(([k, x]) => ({ n: items.find(i => i.id === k)?.name || x.n || '—', q: r2(x.q), amt: r2(x.amt) })).filter(x => x.q > 0 || x.amt > 0);
+  const byQ = rep.sort === 'q';
+  arr.sort((a, b) => byQ ? (b.q - a.q || b.amt - a.amt) : (b.amt - a.amt || b.q - a.q));
+  const top = arr.slice(0, 10), mx = Math.max(1e-9, ...top.map(x => byQ ? x.q : x.amt));
+  const body = top.length ? `<div class="tops">${top.map((x, i) => `<div class="trow"><span class="tr">${i + 1}</span><span class="tn">${esc(x.n)}</span>
+      <span class="tv">${byQ ? `<b>${num(x.q)} pcs</b><small>Rs ${num(x.amt)}</small>` : `<b>Rs ${num(x.amt)}</b><small>${num(x.q)} pcs</small>`}</span>
+      <span class="tb"><i style="width:${Math.max(2, (byQ ? x.q : x.amt) / mx * 100)}%"></i></span></div>`).join('')}</div>`
+    : '<div class="empty">Is muddat mein koi item nahi bika</div>';
+  return `<section class="box" id="tCard"><div class="chH"><b>🏆 Zyada bikne wale items · top 10</b><span class="seg"><button type="button" data-sort="q" class="${byQ ? 'selected' : ''}">Pieces</button><button type="button" data-sort="amt" class="${byQ ? '' : 'selected'}">Rupay</button></span></div>${body}</section>`;
+}
+function dayBillsHtml(d) {
+  const list = billsOf(d);
+  if (list === undefined) { loadDayBills(d); return '<div class="empty">⏳ Bills load ho rahe hain…</div>'; }
+  if (list === 'wait') return '<div class="empty">⏳ Bills load ho rahe hain…</div>';
+  if (list === 'err') return `<div class="empty">📴 Internet nahi — bills load nahi huay <button type="button" class="x" data-rebill="${d}">↻ Dobara</button></div>`;
+  return list.length ? list.map(s => `<div class="it"><span><b>#${esc(s.no)}</b> · ${new Date(s.at).toLocaleTimeString('en-PK')}${s.customer ? ' · ' + esc(s.customer) : ''}<small>${(s.lines || []).map(l => `${esc(l.name)}${l.size || l.color ? ' ' + esc([l.size, l.color].filter(Boolean).join('/')) : ''} ×${num(l.qty)}`).join(', ')}</small></span>
+    <span style="text-align:right"><b>Rs ${num(s.total)}</b><br><button type="button" class="x" data-rp="${s.id}">🖨</button> <button type="button" class="x" data-sh="${s.id}" title="Share">📤</button>${s.date === today() ? ` <button type="button" class="x danger" data-void="${s.id}">Wapas</button>` : ''}</span></div>`).join('')
+    : '<div class="empty">Koi bill nahi</div>';
+}
+function dayBox(days) {
+  const t = today(), kal = daysAgo(1);
+  const rows = days.slice().reverse().map(d => ({ d, a: dayStat(d) })).filter(x => x.a && x.a[1] > 0);
+  const body = rows.length ? rows.map(({ d, a }) => { const op = rep.open.has(d);
+    return `<div class="dayBox${op ? ' open' : ''}"><button type="button" class="dayRow" data-day="${d}" aria-expanded="${op}"><span><b>${d === t ? 'Aaj · ' : d === kal ? 'Kal · ' : ''}${esc(dayName(d, d.slice(0, 4) !== t.slice(0, 4)))}</b><small>${num(a[1])} bills · ${num(a[2])} pcs</small></span>
+      <span class="dr"><b>Rs ${num(a[0])}</b><i>${op ? '▾' : '▸'}</i></span></button>${op ? `<div class="list dayBills">${dayBillsHtml(d)}</div>` : ''}</div>`; }).join('')
+    : '<div class="empty">Is muddat mein koi sale nahi</div>';
+  return `<section class="box" id="dCard"><div class="chH"><b>🗓 Din-wise hisaab</b><small class="muted">din par tap = us din ke bills</small></div>${body}</section>`;
+}
+function renderReport(m) {
+  const ae = document.activeElement;
+  if (ae && ae.type === 'date' && m.contains(ae)) { repHold = true; return; }   // calendar khula hai — band hone par dobara
+  repHold = false; hideTip();
+  if (rep.pre !== 'custom' && rep.pre !== 'mon') [rep.from, rep.to] = presetRange(rep.pre);
+  liveAgg = aggOf(sales30);
+  const t = today(), days = listDays(rep.from, rep.to), S = sumDays(days);
+  const m0 = monthAdd(t.slice(0, 7), -11) + '-01';
+  const chunks = oldChunks(rep.from < m0 ? rep.from : m0, t);   // 12 mahine ka chart + chuni hui muddat
+  const off = !navigator.onLine || aggErr === 'offline';
+  let note = '';
+  if (aggBusy) note = `⏳ Purana hisaab internet se aa raha hai…${aggProg ? ' (' + aggProg + ')' : ''}`;
+  else if (chunks.length && off) note = '📴 Internet nahi — pichle 30 din ka hisaab mojood hai. Is se purana hisaab internet aate hi khud aa jayega.';
+  else if (chunks.length && aggErr) note = `⚠ Purana hisaab load nahi hua (${esc(aggErr)}). <button type="button" class="x" id="aggRetry">↻ Dobara koshish</button>`;
+  const rc = rangeChart(days), nd = days.length;
+  const rlabel = nd === 1 ? dayName(rep.from, true) : `${dateName(rep.from)} → ${dateName(rep.to)} · ${nd} din`;
+  m.oninput = null;
+  m.innerHTML = `<div class="rep">
+  <div class="box rfil">
+    <div class="rpre">${PRESETS.map(([k, n]) => `<button type="button" data-pre="${k}" class="${rep.pre === k ? 'selected' : ''}">${n}</button>`).join('')}</div>
+    <div class="rcal"><label>📅 Kahan se<input type="date" id="rFrom" min="${APP_START}" max="${t}" value="${rep.from}"></label>
+    <label>📅 Kahan tak<input type="date" id="rTo" min="${APP_START}" max="${t}" value="${rep.to}"></label></div>
+  </div>
+  <div id="repNote" class="rnote"${note ? '' : ' hidden'}>${note}</div>
+  <div class="rrange">${esc(rlabel)}</div>
+  <div class="stat rstat"><div><small>Kul sale</small><strong>Rs ${num(S.t)}</strong></div><div><small>Bills</small><strong>${num(S.b)}</strong></div>
+    <div><small>Pieces</small><strong>${num(S.p)}</strong></div><div><small>Average bill</small><strong>Rs ${num(S.b ? Math.round(S.t / S.b) : 0)}</strong></div></div>
+  <div class="rcols">
+    <div class="rcol">
+      <section class="box${S.miss ? ' waiting' : ''}" id="rCard"><div class="chH"><b>${esc(rc.title)}</b></div>${rc.html}${rc.hint ? `<p class="hint">${rc.hint}</p>` : ''}</section>
+      ${monthBox()}
+    </div>
+    <div class="rcol">${topBox(S)}${dayBox(days)}</div>
+  </div></div>`;
+  m.onclick = e => {
+    const tipEl = e.target.closest('[data-tip]');
+    if (!tipEl) hideTip();
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.pre) { rep.pre = b.dataset.pre; [rep.from, rep.to] = presetRange(rep.pre); if (rep.from === rep.to) rep.open.add(rep.from); render(); }
+    else if (b.dataset.mon) { const ym = b.dataset.mon; rep.pre = 'mon'; rep.from = ym + '-01'; rep.to = ym === today().slice(0, 7) ? today() : monthEnd(ym); render(); $('rCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    else if (b.dataset.day) { const d = b.dataset.day; if (rep.open.has(d)) rep.open.delete(d); else rep.open.add(d); render(); }
+    else if (b.dataset.sort) { rep.sort = b.dataset.sort; render(); }
+    else if (b.id === 'mTab') { rep.mTable = !rep.mTable; render(); }
+    else if (b.id === 'aggRetry') { aggErr = ''; render(); }
+    else if (b.id === 'aggFresh') { if (confirm('Purana hisaab dobara internet se laayen? (thora waqt lagega)')) { dayAgg = {}; dayBills.clear(); saveAgg(); aggErr = ''; render(); } }
+    else if (b.dataset.rebill) { dayBills.delete(b.dataset.rebill); render(); }
+    else if (b.dataset.rp) { const s = findSale(b.dataset.rp); if (s) printReceipt(s); }
+    else if (b.dataset.sh) { const s = findSale(b.dataset.sh); if (s) shareReceipt(s); }
+    else if (b.dataset.void) voidSale(b.dataset.void);
+    else if (tipEl) showTip(tipEl);
+  };
+  m.onchange = e => {
+    const el = e.target; if (el.id !== 'rFrom' && el.id !== 'rTo') return;
+    let f = $('rFrom').value || rep.from, to = $('rTo').value || rep.to;
+    if (to > t) to = t;
+    if (f > to) { if (el.id === 'rFrom') to = f; else f = to; }   // ulti tareekh: dono ek hi din
+    rep.pre = 'custom'; rep.from = f; rep.to = to;
+    if (f === to) rep.open.add(f);
+    el.blur(); render();
+  };
+  m.onpointerover = e => { const el = e.target.closest('[data-tip]'); if (el && e.pointerType === 'mouse') showTip(el); };
+  m.onpointerout = e => { const el = e.target.closest('[data-tip]'); if (el && e.pointerType === 'mouse' && !el.contains(e.relatedTarget)) hideTip(); };
+  m.onfocusin = e => { const el = e.target.closest?.('[data-tip]'); if (el && el.matches(':focus-visible')) showTip(el); };
+  m.onfocusout = e => {
+    if (e.target.closest?.('[data-tip]')) hideTip();
+    if (repHold && e.target.type === 'date') setTimeout(() => { if (view === 'history' && isOwner()) render(); }, 0);
+  };
+  if (chunks.length && !aggBusy && !aggErr && navigator.onLine) setTimeout(() => loadOld(chunks), 0);
+}
+// tooltip: mouse par hover, mobile par tap. Text sirf textContent se (item naam data hain).
+function showTip(el) {
+  const tip = $('vtip'); if (!tip) return;
+  const [v, l] = String(el.dataset.tip || '').split('|');
+  const bv = document.createElement('b'), sl = document.createElement('span');
+  bv.textContent = v; sl.textContent = l || '';
+  tip.replaceChildren(bv, sl); tip.hidden = false;
+  const bar = el.querySelector('.bar'), br = bar ? bar.getBoundingClientRect() : null;
+  const r = br && br.height > 2 ? br : el.getBoundingClientRect();
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  const x = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+  let y = r.top - h - 8; if (y < 8) y = r.bottom + 8;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  document.querySelectorAll('.col.on').forEach(c => c.classList.remove('on')); el.classList.add('on');
+}
+function hideTip() { const t = $('vtip'); if (t) t.hidden = true; document.querySelectorAll('.col.on').forEach(c => c.classList.remove('on')); }
+window.addEventListener('scroll', hideTip, { passive: true });
+window.addEventListener('resize', hideTip);
+
 // ---------- ITEMS ----------
 let itemQ = '';
 function renderItems(m) {
@@ -565,7 +865,7 @@ function renderSettings(m) {
 
 
 // ---------- Version + auto update ----------
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 let newVersion = '', swWaiting = null, snoozeUntil = 0;
 paintBrand();
 const setVerText = () => { const v = $('verNow'); if (v) v.textContent = 'Mohsin Garments POS v' + APP_VERSION; };

@@ -75,3 +75,31 @@ Alag app hai — Noor Traders / Blue Khata se koi talluq nahi (na code share, na
 - Printer density tool (repo mein nahi, alag diya): printer-density.ps1 + printer-dark.bat (120%), printer-dark-130.bat (130%), printer-normal.bat (100 = factory default).
   PowerShell winspool RAW job: GS ( E fn1 "IN" → fn5 a=5 value (1..6 = 105..130%, 100 = default) → fn2 "OUT" (NV mein save, printer restart), 6 sec baad test parchi + cut.
   Printer naam mein T88 / TM-T / EPSON dhoondta hai, na mile to list se number poochta hai.
+
+2026-10-21 — v1.4.0: Sales hisaab (sirf malik) — charts + calendar range
+- Pichli v1.4.0 (Sales history) GitHub tak nahi pohnchi thi (Downloads mein "(1)" naam wali files upload ho gayi thin) — yeh nayi v1.4.0 seedha v1.3.0 (repo) ke upar dobara bani hai.
+- Sales tab: malik ke liye renderReport() ("Sales hisaab"), mulazim ke liye purana renderHistory() ("Aaj ki Sales") bilkul waisa hi. Main .wide (rep max 1280px).
+- Upar ek filter row: Aaj | Kal | 7 din | 30 din | Is mahina | Pichla mahina + calendar "📅 Kahan se" / "📅 Kahan tak" (input type=date, min APP_START, max aaj).
+  Ulti tareekh (se > tak) → dono ek hi din. Range ke neeche: Kul sale, Bills, Pieces, Average bill.
+- Charts (sirf HTML/CSS, koi library nahi — offline): barChart(cols) ek hi function.
+  * Range chart: 1 din → ghanta-wise (10am–9pm, bills ke at se); 2–62 din → din-wise; 62 se zyada → mahina-wise.
+  * Mahina-wise 12 mahine (hamesha): mahine par tap → range = woh mahina (chuna hua gehra, baqi halke). "📋 Table" button = wahi data table mein.
+  * 🏆 Top 10 items (range ke hisaab se): item-wise (sab size/color mila kar), toggle Pieces / Rupay. Rupay = qty×rate − line disc (bill discount items mein nahi banta; Kul sale = bills ke total).
+  * 🗓 Din-wise hisaab: har din (sale wale) ki row → tap par us din ke bills (🖨 reprint, 📤 share; "Wapas" sirf aaj ke bills — pehle jaisa).
+  * Tooltip #vtip (index.html): mouse par hover, mobile par tap, keyboard focus par bhi. Text textContent se. Max bar aur chune hue bar par value likhi hoti hai.
+  * Rang: bar #2f66b8 (dataviz validator pass), hover/chuna #1e4a8a, halka #c5d3ea, track #e6edf8. CSS ".bchart", ".trow", ".dayRow" (style.css v1.4.0 hissa).
+- Data / Firestore reads bachane ka tareeqa:
+  * Pichle 30 din (salesWinFrom = daysAgo(30), listen() mein) → live sales30 listener se (pehle se chal raha tha).
+  * Is se purane din → loadOld(): mahina-wise tukdon mein getDocsFromServer(where date >= a, <= b) EK dafa, phir din-wise jor
+    localStorage 'mg-dayagg-v1:mohsin-garments' = { 'YYYY-MM-DD': [kul Rs, bills, pcs, { itemId: [naam, pcs, Rs] }] } (khali din bhi [0,0,0,{}] taake dobara na mangwayen).
+    Device par ~15 mahine rakhte hain. Har device (PC/mobile) pehli dafa khud mangwata hai, phir sirf naya din jo 30 din se bahar gaya.
+  * APP_START = '2026-09-01' — is se pehle ke din Firestore se nahi mangwate (app Sep 2026 mein shuru hui).
+  * Offline: getDocsFromServer fail → peeli patti "📴 Internet nahi…", 'online' event par khud dobara. Ghalat/adhoora data cache mein kabhi save nahi hota (sirf server wala).
+  * Purane din ke bills (row kholne par): getDocsFromServer(where date == din), na mile to getDocsFromCache.
+  * "↻ Purana hisaab taaza karein" (mahina card ke neeche) = dayAgg saaf karke dobara server se.
+- Firestore rules / data structure mein koi tabdeeli nahi. Naye imports: getDocsFromServer, getDocsFromCache.
+- Versions 1.4.0: version.json, sw.js V, app.js APP_VERSION + config import, index.html ?v= (style.css, app.js).
+- Test: headless Chromium + mock Firebase (PC 1366, mobile 390, offline, mulazim): har preset, calendar range, mahina tap, top items
+  (pcs/Rupay), purane din ke bills, reprint, nayi sale ka live aana, reload par dobara fetch na hona — sab totals mock data se match, koi JS error nahi.
+- Aage / yaad rakhein: repo mein sale save abhi bhi runTransaction se hai (internet zaroori, offline save nahi hoti). Pehle ki "tez + offline save"
+  (writeBatch, mg-last-no) wali baat repo mein nahi hai — malik chahe to alag update.
