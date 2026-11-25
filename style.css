@@ -236,3 +236,42 @@ main.wide{max-width:1600px}
 .dayRow .dr b{color:var(--c)} .dayRow i{font-style:normal;color:var(--muted);font-size:13px}
 .dayBills{margin:0 6px 8px;background:#fff;border:1px solid var(--line);border-radius:10px}
 .dayBills .empty{padding:16px 10px}
+
+/* v1.5.0 barcode label: Items list ka chip + label khirki (chips patle 32px, gol, halka border + gradient) */
+.itR{display:flex;flex-direction:column;align-items:flex-end;gap:4px;text-align:right}
+.itBtns{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.bcChip{height:32px;min-height:32px;padding:0 12px;border-radius:999px;border:1px solid #c6d3e8;background:linear-gradient(180deg,#fff,#e9eff9);color:var(--c);font-size:13px;font-weight:700;white-space:nowrap;box-shadow:0 1px 2px rgba(15,42,85,.10)}
+.bcChip:hover{background:linear-gradient(180deg,#f2f6fd,#dce6f5)}
+.bcChip.ok{border-color:#a9d8bb;background:linear-gradient(180deg,#fff,#e6f5ec);color:var(--green)}
+.lb{display:grid;gap:10px}
+.lbTop{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.lbTop b{display:block;font-size:17px;color:var(--c);line-height:1.25} .lbTop small{color:var(--muted);font-size:12px}
+.lbPill{flex:none;max-width:58%;height:30px;display:inline-flex;align-items:center;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:#f4f6fa;color:var(--muted);font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbPill.ok{background:linear-gradient(180deg,#fff,#e6f5ec);border-color:#a9d8bb;color:var(--green)}
+.lbPill.bad{background:linear-gradient(180deg,#fff,#fdecea);border-color:#f2b8b5;color:var(--red)}
+.lbChips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.lbC{height:32px;min-height:32px;padding:0 12px;border-radius:999px;border:1px solid #c6d3e8;background:linear-gradient(180deg,#fff,#eef3fb);color:var(--c);font-size:13px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;text-decoration:none;cursor:pointer}
+.lbC.is-in{background:linear-gradient(180deg,#1e4a8a,#0f2a55);color:#fff;border-color:var(--c)}
+.lbList{display:grid;gap:6px;max-height:38vh;overflow:auto;padding-right:2px}
+.lbR{display:grid;grid-template-columns:32px minmax(0,1fr) 76px;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.lbR.off{opacity:.5}
+.lbK{width:30px;height:30px;min-height:0;padding:0;border-radius:9px;border:2px solid var(--c);background:#fff;color:#fff;font-weight:900;font-size:15px;line-height:1}
+.lbR:not(.off) .lbK{background:var(--c)}
+.lbV{min-width:0} .lbV b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .lbV small{color:var(--muted);font-size:12px}
+.lbN{height:38px;padding:4px 6px;text-align:center;font-size:17px;font-weight:700;border-width:2px}
+.lbPrev{background:repeating-linear-gradient(45deg,#eef2f8 0 6px,#e6ebf3 6px 12px);border-radius:12px;padding:8px;display:grid;gap:4px}
+.lbPrev small{color:var(--muted);font-size:12px;text-align:center}
+.lbSvg{display:block;width:100%;height:auto}
+.lbFoot{display:flex;gap:8px;align-items:center}
+.lbGear{width:38px;padding:0;justify-content:center;font-size:16px}
+.lbSt{flex:1 1 auto;min-width:0;font-size:13px;font-weight:700;color:var(--muted)}
+.lbSt.ok{color:var(--green)} .lbSt.bad{color:var(--red)}
+.lbGo{min-height:42px;padding:0 18px;border-radius:999px;font-weight:700;white-space:nowrap}
+.lbSet{border:1px solid var(--line);border-radius:12px;padding:10px;background:#f8fafd;display:grid;gap:8px}
+.lbSetH{font-size:12px;font-weight:800;color:var(--c);letter-spacing:.3px}
+.lbGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(118px,100%),1fr));gap:6px}
+.lbGrid label{margin:0;font-size:12px}
+.lbGrid input{height:36px;padding:4px 8px}
+.lbHelp{background:#fff7e0;border:1px solid #f0d58a;color:#6b4e00;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.6}
+.lbHelp a{color:var(--c);font-weight:700}
+.lbHint{font-size:12px;color:var(--muted);margin:0;line-height:1.5}

@@ -1,6 +1,6 @@
-// Mohsin Garments POS — v1.4.0
-// Sale (cash), items with size/color variants, categories, sales history + sales hisaab (charts), receipt print/share.
-import { firebaseConfig, OWNER_EMAILS, SHOP_ID } from './config.js?v=1.4.0';
+// Mohsin Garments POS — v1.5.0
+// Sale (cash), items with size/color variants, categories, sales history + sales hisaab (charts), receipt print/share, barcode label (Zebra).
+import { firebaseConfig, OWNER_EMAILS, SHOP_ID } from './config.js?v=1.5.0';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signInAnonymously, signOut } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, deleteDoc, onSnapshot, runTransaction, query, where, orderBy, limit, getDocsFromServer, getDocsFromCache } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js';
@@ -763,11 +763,12 @@ function renderItems(m) {
   const list = items.filter(it => !q || norm(`${it.name} ${it.code} ${it.category}`).includes(q)).sort((a, b) => a.name.localeCompare(b.name));
   m.innerHTML = `<div class="row" style="margin-bottom:8px"><input id="iq" class="grow" placeholder="Item dhoondein" value="${esc(itemQ)}"><button class="primary" id="add">+ Naya item</button></div>
   <div class="box list">${list.length ? list.map(it => { const vs = it.variants || []; const st = vs.length ? vs.reduce((n, v) => n + (Number(v.stock) || 0), 0) : Number(it.stock) || 0;
+    const allBc = vs.length ? vs.every(v => String(v.barcode || '').trim()) : !!String(it.barcode || '').trim();
     return `<div class="it${it.active === false ? ' zero' : ''}" style="${it.active === false ? 'opacity:.5' : ''}"><span><b>${esc(it.name)}</b>${it.active === false ? ' <span class="chip">band</span>' : ''}<small>${esc(it.code || '')}${it.category ? ' · ' + esc(it.category) : ''} · Rs ${num(it.rate)}${it.prate ? ' · khareed ' + num(it.prate) : ''}</small>
       <small>${vs.length ? vs.map(v => `<span class="chip">${esc(vLabel(v) || '-')}: ${num(v.stock)}</span>`).join('') : 'stock ' + num(st)}</small></span>
-      <span><b>${num(st)}</b><br><button class="x" data-edit="${it.id}">Edit</button></span></div>`; }).join('') : '<div class="empty">Koi item nahi</div>'}</div>`;
+      <span class="itR"><b>${num(st)}</b><span class="itBtns"><button class="bcChip${allBc ? ' ok' : ''}" data-bc="${it.id}" title="Barcode label print">🏷 Barcode${allBc ? ' ✓' : ''}</button><button class="x" data-edit="${it.id}">Edit</button></span></span></div>`; }).join('') : '<div class="empty">Koi item nahi</div>'}</div>`;
   $('iq').oninput = e => { itemQ = e.target.value; renderItems(m); $('iq').focus(); $('iq').setSelectionRange(itemQ.length, itemQ.length); };
-  m.onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.id === 'add') itemForm(null); if (b.dataset.edit) itemForm(items.find(x => x.id === b.dataset.edit)); };
+  m.onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.id === 'add') itemForm(null); if (b.dataset.edit) itemForm(items.find(x => x.id === b.dataset.edit)); if (b.dataset.bc) labelSheet(b.dataset.bc); };
 }
 function itemForm(it) {
   const sizes = it ? [...new Set((it.variants || []).map(v => v.size).filter(Boolean))].join(', ') : '';
@@ -815,6 +816,319 @@ function itemForm(it) {
     try { await setDoc(doc(col('items'), d.id), d); $('dialog').close(); toast('Item save ho gaya'); } catch (err) { toast('Nahi hua: ' + err.message); }
   };
 }
+
+// ---------- BARCODE LABELS (v1.5.0) ----------
+// Items → "🏷 Barcode" chip → har size/color ka label. Barcode khali ho to print par khud banta hai (8 hindse 2xxxxxxx,
+// config/barcode.last) — transaction mein item ka TAAZA data parh kar sirf khali barcode bharte hain (sale ka stock kabhi nahi mitta).
+// Print: PC ka program "mg-label" (mg-label.ps1, 127.0.0.1:47920) label ka RAW EPL / ZPL seedha label printer (Zebra) ko deta hai —
+// koi print khirki nahi, bill wala Epson waise hi. Label Noor Traders jaisa: 3 label ek qatar, 32x25 mm, gap 3 mm.
+// Setting har PC ki apni (localStorage 'mg-lbl'). Ek hi naqsha (lblLayout) se EPL, ZPL aur khirki ka namoona — teeno ek jaise.
+const LBL_URL = 'http://127.0.0.1:47920';
+const LBL_DEF = { cols: 3, w: 32, h: 25, cg: 3, rg: 3, xo: 0, yo: 0, dens: 10, speed: 3, lang: 'epl', flip: false, printer: '' };
+const LBL_LIM = { cols: [1, 4], w: [15, 110], h: [10, 150], cg: [0, 10], rg: [0, 10], xo: [-20, 20], yo: [-20, 20], dens: [0, 15], speed: [1, 6] };
+const BC_START = 20000000;
+const lblS = () => { let s = {}; try { s = JSON.parse(localStorage.getItem('mg-lbl') || '{}') || {}; } catch {} return { ...LBL_DEF, ...s }; };
+const lblSave = s => { try { localStorage.setItem('mg-lbl', JSON.stringify(s)); } catch {} };
+const clampN = (v, [a, b], d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(b, Math.max(a, n)) : d; };
+// Code 128: har symbol ke bar/space ki chaurai (module). Sirf namoona + barcode ko beech mein rakhne ke liye — asal bars printer khud banata hai.
+const C128 = ('212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 ' +
+  '221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 ' +
+  '231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 ' +
+  '314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 ' +
+  '111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 ' +
+  '114131 311141 411131 211412 211214 211232 2331112').split(' ');
+function code128(txt) {
+  const s = String(txt || '');
+  if (!s || s.length > 40 || /[^\x20-\x7e]/.test(s)) return '';
+  const v = [];
+  if (/^\d+$/.test(s) && s.length >= 2) {                  // sirf hindse: Code C (2-2 hindse ek symbol), taaq ho to aakhri hindsa Code B mein
+    const ev = s.length % 2 ? s.slice(0, -1) : s;
+    v.push(105); for (let i = 0; i < ev.length; i += 2) v.push(Number(ev.slice(i, i + 2)));
+    if (ev.length < s.length) v.push(100, s.charCodeAt(s.length - 1) - 32);
+  } else { v.push(104); for (const ch of s) v.push(ch.charCodeAt(0) - 32); }
+  let sum = v[0]; for (let i = 1; i < v.length; i++) sum += v[i] * i;
+  v.push(sum % 103, 106);
+  return v.map(x => C128[x]).join('');
+}
+const modulesOf = p => [...p].reduce((n, d) => n + Number(d), 0);
+const EF = { 1: [10, 12], 2: [12, 16], 3: [14, 20], 4: [16, 24] };          // EPL font: [ek harf ki chaurai, unchai] dots (203 dpi)
+const ZF = { 1: [16, 13], 2: [21, 17], 3: [25, 20], 4: [30, 24] };          // ZPL font 0: [unchai, chaurai]
+const lblTxt = (s, n) => String(s ?? '').replace(/\u00b7/g, '/').replace(/[^\x20-\x7e]/g, ' ').replace(/["\\^~]/g, "'").replace(/\s+/g, ' ').trim().slice(0, n);
+function wrapTxt(s, per, max) {
+  const out = []; let cur = '';
+  for (const w of s.split(' ').filter(Boolean)) {
+    const nx = cur ? cur + ' ' + w : w;
+    if (nx.length <= per) cur = nx;
+    else { if (cur) out.push(cur); if (out.length >= max) { cur = ''; break; } cur = w.slice(0, per); }
+  }
+  if (cur && out.length < max) out.push(cur);
+  return out.slice(0, max);
+}
+// Ek label ka naqsha (dots, 8 dot = 1 mm). c = qatar mein kaun sa label (0,1,2). Sab cheezein beech mein, upar se neeche:
+// dukaan ka naam · item naam (2 line tak) · size/color · Rs rate (bara) · barcode + number
+function lblLayout(L, S, c) {
+  const D = 8, W = Math.round(S.w * D), H = Math.round(S.h * D), m = 8, inner = W - 2 * m;
+  const x0 = Math.round(c * (S.w + S.cg) * D + S.xo * D);
+  const per = f => Math.max(1, Math.floor(inner / EF[f][0]));
+  const shop = lblTxt(cfg.shopName || 'Mohsin Garments', per(1)).toUpperCase();
+  const names = wrapTxt(lblTxt(L.name, 80), per(2), 2);
+  const sub = lblTxt(L.sub, per(1));
+  const price = L.rate ? lblTxt('Rs ' + num(L.rate), 20) : '';
+  const pf = price.length * EF[4][0] <= inner ? 4 : price.length * EF[3][0] <= inner ? 3 : 2;
+  const bars = code128(L.code), mods = modulesOf(bars), nw = mods && mods * 2 <= W - 6 ? 2 : 1;   // lamba barcode label ki poori chaurai le sakta hai (patli 1-dot line scan nahi hoti)
+  const top = EF[1][1] + 4 + names.length * (EF[2][1] + 2) + 2 + (sub ? EF[1][1] + 4 : 0) + (price ? EF[pf][1] + 6 : 0);
+  const bh = bars ? Math.max(24, Math.min(56, H - top - 30)) : 0;
+  let y = Math.max(4, Math.round((H - top - (bars ? bh + 22 : 0)) / 2)) + Math.round(S.yo * D);
+  const el = [];
+  const tx = (s, f) => { el.push({ t: 'tx', s, f, y, x: x0 + m + Math.max(0, Math.round((inner - s.length * EF[f][0]) / 2)), bx: x0 + m, bw: inner }); y += EF[f][1]; };
+  tx(shop, 1); y += 4;
+  for (const n of names) { tx(n, 2); y += 2; }
+  y += 2;
+  if (sub) { tx(sub, 1); y += 4; }
+  if (price) { tx(price, pf); y += 6; }
+  if (bars) el.push({ t: 'bc', s: String(L.code), bars, nw, h: bh, y, x: x0 + Math.max(0, Math.round((W - mods * nw) / 2)), bx: x0 + m, bw: inner });
+  return el.map(e => ({ ...e, x: Math.max(0, e.x), y: Math.max(0, e.y), bx: Math.max(0, e.bx) }));
+}
+// Labels ko qataron mein (S.cols fi qatar); lagatar ek jaisi qatarein = ek hukum "P n" (data chhota, printer tez)
+function lblRows(labels, S) {
+  const rows = [];
+  for (let i = 0; i < labels.length; i += S.cols) {
+    const ls = labels.slice(i, i + S.cols), sig = JSON.stringify(ls), last = rows[rows.length - 1];
+    if (last && last.sig === sig) last.n++; else rows.push({ labels: ls, n: 1, sig });
+  }
+  return rows;
+}
+function eplJob(rows, S) {
+  const D = 8, rowW = Math.min(832, S.cols * Math.round(S.w * D) + (S.cols - 1) * Math.round(S.cg * D));
+  const out = ['', 'N', 'q' + rowW, `Q${Math.round(S.h * D)},${Math.round(S.rg * D)}`, 'S' + S.speed, 'D' + S.dens, S.flip ? 'ZB' : 'ZT'];
+  for (const r of rows) {
+    out.push('N');
+    r.labels.forEach((L, c) => lblLayout(L, S, c).forEach(e => out.push(e.t === 'tx'
+      ? `A${e.x},${e.y},0,${e.f},1,1,N,"${e.s}"`
+      : `B${e.x},${e.y},0,1,${e.nw},${e.nw},${e.h},B,"${e.s}"`)));
+    out.push('P' + r.n);
+  }
+  return out.join('\n') + '\n';
+}
+function zplJob(rows, S) {
+  const D = 8, H = Math.round(S.h * D), rowW = Math.min(832, S.cols * Math.round(S.w * D) + (S.cols - 1) * Math.round(S.cg * D));
+  const out = ['~SD' + String(Math.round(S.dens * 2)).padStart(2, '0')];
+  for (const r of rows) {
+    out.push('^XA', '^PW' + rowW, '^LL' + H, '^LH0,0', '^PR' + S.speed, S.flip ? '^POI' : '^PON');
+    r.labels.forEach((L, c) => lblLayout(L, S, c).forEach(e => out.push(e.t === 'tx'
+      ? `^FO${e.bx},${e.y}^A0N,${ZF[e.f][0]},${ZF[e.f][1]}^FB${e.bw},1,0,C,0^FD${e.s}^FS`
+      : `^FO${e.x},${e.y}^BY${e.nw},2,${e.h}^BCN,${e.h},Y,N,N,A^FD${e.s}^FS`)));
+    out.push('^PQ' + r.n, '^XZ');
+  }
+  return out.join('\n') + '\n';
+}
+// Khirki mein namoona: pehli qatar, asal naap (SVG, wahi naqsha)
+function lblPreview(labels, S) {
+  const D = 8, W = Math.round(S.w * D), H = Math.round(S.h * D), P = { ...S, xo: 0, yo: 0 };
+  const rowW = S.cols * W + (S.cols - 1) * Math.round(S.cg * D);
+  let g = '';
+  for (let c = 0; c < S.cols; c++) {
+    const x0 = Math.round(c * (S.w + S.cg) * D), L = labels[c];
+    g += `<rect x="${x0}" y="0" width="${W}" height="${H}" rx="16" fill="${L ? '#fff' : '#f3f5f9'}" stroke="#c3cee0" stroke-width="2"/>`;
+    if (!L) continue;
+    for (const e of lblLayout(L, P, c)) {
+      if (e.t === 'tx') { g += `<text x="${e.x}" y="${e.y + 1}" font-size="${Math.round(EF[e.f][1] * 0.82)}" textLength="${Math.max(1, e.s.length * EF[e.f][0] - 2)}" lengthAdjust="spacingAndGlyphs" dominant-baseline="hanging" font-family="Consolas,'Courier New',monospace" font-weight="700" fill="#111">${esc(e.s)}</text>`; continue; }
+      let x = e.x, d = '';
+      [...e.bars].forEach((w, i) => { const ww = Number(w) * e.nw; if (i % 2 === 0) d += `M${x} ${e.y}h${ww}v${e.h}h-${ww}z`; x += ww; });
+      g += `<path d="${d}" fill="#000" shape-rendering="crispEdges"/><text x="${(e.x + x) / 2}" y="${e.y + e.h + 4}" font-size="14" text-anchor="middle" dominant-baseline="hanging" font-family="Consolas,'Courier New',monospace" fill="#111">${esc(e.s)}</text>`;
+    }
+  }
+  return `<svg class="lbSvg" viewBox="-8 -8 ${rowW + 16} ${H + 16}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Label ka namoona">${g}</svg>`;
+}
+// ---- PC program (mg-label) se baat ----
+let lbAg = { ok: false, at: 0, printers: [], pc: '', v: '', err: '' };
+async function lblCall(path, body, ms = 9000) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const o = { method: body ? 'POST' : 'GET', cache: 'no-store', signal: ctl.signal, targetAddressSpace: 'loopback' };   // Chrome: isi PC ka program (Local Network Access)
+    if (body) { o.body = JSON.stringify(body); o.headers = { 'Content-Type': 'text/plain' }; }
+    const r = await fetch(LBL_URL + path, o);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+async function lnaState() {
+  for (const name of ['loopback-network', 'local-network-access', 'local-network']) { try { return (await navigator.permissions.query({ name })).state; } catch {} }
+  return '';
+}
+async function lblPing() {
+  try {
+    const r = await lblCall('/ping', null, 60000);                   // pehli dafa Chrome "Allow?" poochhta hai — tab tak intezar
+    lbAg = { ok: !!r?.ok, at: Date.now(), printers: Array.isArray(r?.printers) ? r.printers.map(String) : [], pc: String(r?.pc || ''), v: String(r?.v || ''), err: '' };
+  } catch { const st = await lnaState(); lbAg = { ok: false, at: Date.now(), printers: [], pc: '', v: '', err: st === 'denied' ? 'denied' : st === 'prompt' ? 'prompt' : 'off' }; }
+  return lbAg;
+}
+const lblPickPrinter = (S, list) => (S.printer && list.includes(S.printer)) ? S.printer : (list.find(n => /gk888|zebra|ztc|zdesigner|tlp|lp ?28|label|barcode/i.test(n)) || '');
+const b64 = s => btoa(unescape(encodeURIComponent(s)));
+// Jin ka barcode khali hai un ko naya number — transaction: config/barcode + item ka taaza data (stock wahi rehta hai)
+async function ensureCodes(itemId, keys) {
+  const used = new Set();
+  for (const it of items) { if (it.barcode) used.add(String(it.barcode).trim()); for (const v of it.variants || []) if (v.barcode) used.add(String(v.barcode).trim()); }
+  return runTransaction(db, async tx => {
+    const cRef = doc(col('config'), 'barcode'), iRef = doc(col('items'), itemId);
+    const c = await tx.get(cRef), s = await tx.get(iRef);
+    if (!s.exists()) throw Error('Item nahi mila');
+    const d = s.data(), got = {};
+    let last = Math.max(BC_START, c.exists() ? Number(c.data().last) || 0 : 0);
+    const next = () => { do last++; while (used.has(String(last))); used.add(String(last)); return String(last); };
+    if (Array.isArray(d.variants) && d.variants.length) {
+      const vs = d.variants.map(v => ({ ...v }));
+      for (const v of vs) { if (!String(v.barcode || '').trim() && keys.includes(v.key)) v.barcode = next(); got[v.key] = String(v.barcode || '').trim(); }
+      tx.set(iRef, { variants: vs, updatedAt: Date.now() }, { merge: true });
+    } else {
+      let b = String(d.barcode || '').trim();
+      if (!b) { b = next(); tx.set(iRef, { barcode: b, updatedAt: Date.now() }, { merge: true }); }
+      got['-|-'] = b;
+    }
+    tx.set(cRef, { last, at: Date.now() }, { merge: true });
+    return got;
+  });
+}
+// ---- Label khirki ----
+let LB = null;
+$('dialog').addEventListener('close', () => { LB = null; });
+const lbSt = (t, k = '') => { const s = $('lbSt'); if (s) { s.textContent = t; s.className = 'lbSt' + (k ? ' ' + k : ''); } };
+function labelSheet(itemId) {
+  const it = items.find(x => x.id === itemId); if (!it) return;
+  const vs = Array.isArray(it.variants) && it.variants.length ? it.variants : [{ key: '-|-', size: '', color: '', stock: Number(it.stock) || 0, barcode: it.barcode || '' }];
+  LB = { id: it.id, busy: false, set: false, rows: vs.map(v => { const st = Number(v.stock) || 0;
+    return { key: v.key || '-|-', label: vLabel(v), code: String(v.barcode || '').trim(), stock: st, rate: Number(v.rate ?? it.rate) || 0, on: true, n: st > 0 ? Math.min(999, Math.round(st)) : 1 }; }) };
+  modal('🏷 Barcode label', `<div class="lb" id="lbRoot">
+    <div class="lbTop"><span><b>${esc(it.name)}</b><small>${[it.code, it.category, 'Rs ' + num(it.rate)].filter(Boolean).map(esc).join(' · ')}</small></span><span class="lbPill" id="lbPill">⏳ Printer…</span></div>
+    <div id="lbHelp"></div>
+    ${LB.rows.length > 1 ? '<div class="lbChips"><button class="lbC" data-lb="all">☑ Sab</button><button class="lbC" data-lb="one">1 har ek</button><button class="lbC" data-lb="stock">📦 Stock jitne</button></div>' : ''}
+    <div class="lbList" id="lbList"></div>
+    <div class="lbPrev" id="lbPrev"></div>
+    <div class="lbFoot"><button class="lbC lbGear" data-lb="set" title="Label setting">⚙</button><span class="lbSt" id="lbSt"></span><button class="primary lbGo" id="lbGo" data-lb="go">🖨 Print</button></div>
+    <div class="lbSet" id="lbSet" hidden></div>
+  </div>`);
+  const root = $('lbRoot');
+  root.onclick = lbClick;
+  root.oninput = lbInput;
+  lbPaintRows(); lbPaintFoot(); lbPingPaint();
+}
+function lbPaintRows() {
+  const box = $('lbList'); if (!box || !LB) return;
+  box.innerHTML = LB.rows.map((r, i) => `<div class="lbR${r.on ? '' : ' off'}"><button class="lbK" data-lb="tog" data-i="${i}" aria-label="chuno">${r.on ? '✓' : ''}</button>
+    <span class="lbV"><b>${esc(r.label || 'Is item ka label')}</b><small>${r.code ? '▮ ' + esc(r.code) : '⏳ barcode print par banega'} · stock ${num(r.stock)}</small></span>
+    <input class="lbN" type="number" min="0" max="999" step="1" inputmode="numeric" data-i="${i}" value="${r.n}" aria-label="kitne label"></div>`).join('');
+}
+function lbPaintFoot() {
+  if (!LB) return; const S = lblS(), it = items.find(x => x.id === LB.id);
+  const tot = LB.rows.reduce((n, r) => n + (r.on ? r.n : 0), 0), blank = Math.ceil(tot / S.cols) * S.cols - tot;
+  const go = $('lbGo'); if (go) go.textContent = tot ? `🖨 Print · ${tot} label${blank ? ` (${blank} khali)` : ''}` : '🖨 Print';
+  const sample = [];
+  for (const r of LB.rows) { if (!r.on) continue; for (let k = 0; k < r.n && sample.length < S.cols; k++) sample.push({ name: it?.name || '', sub: r.label, rate: r.rate, code: r.code || String(BC_START) }); }
+  const pv = $('lbPrev'); if (pv) pv.innerHTML = sample.length ? lblPreview(sample, S) + `<small>Namoona · ek qatar mein ${S.cols} label · ${S.w}×${S.h} mm${LB.rows.some(r => r.on && !r.code) ? ' · naya number print par banega' : ''}</small>` : '<small>Koi label nahi chuna</small>';
+}
+async function lbPingPaint() {
+  const pill = $('lbPill'), help = $('lbHelp');
+  if (pill) { pill.className = 'lbPill'; pill.textContent = '⏳ PC program…'; }
+  if (help) help.innerHTML = '<p class="lbHint">⏳ PC ka label program dhoond rahe… Chrome upar poochhe to <b>Allow</b> dabayein.</p>';
+  const a = await lblPing(); if (!LB || !$('lbRoot')) return;
+  const S = lblS();
+  if (a.ok) { const p = lblPickPrinter(S, a.printers); if (p !== S.printer) { S.printer = p; lblSave(S); } }
+  lbPaintPill(); if (LB.set) lbPaintSet();
+}
+function lbPaintPill() {
+  const pill = $('lbPill'), help = $('lbHelp'); if (!pill || !help) return; const S = lblS();
+  if (lbAg.ok && S.printer) { pill.className = 'lbPill ok'; pill.textContent = '🟢 ' + S.printer; help.innerHTML = ''; }
+  else if (lbAg.ok) { pill.className = 'lbPill bad'; pill.textContent = '⚠ Printer chunein'; help.innerHTML = '<div class="lbHelp">PC ka program chal raha hai magar label printer khud nahi mila — ⚙ mein printer ka naam chunein.</div>'; }
+  else if (lbAg.err === 'denied') { pill.className = 'lbPill bad'; pill.textContent = '🔒 Chrome ne roka'; help.innerHTML = '<div class="lbHelp">Chrome ne is site ko PC ke program se baat karne se roka hai. Address bar ke baayein 🔒 / ⓘ → <b>Site settings</b> → "Apps on device" / "Local network" → <b>Allow</b>, phir <button class="lbC" data-lb="ping">↻ Dobara</button></div>'; }
+  else { pill.className = 'lbPill bad'; pill.textContent = '🔴 PC program nahi mila'; help.innerHTML = '<div class="lbHelp">' + (lbAg.err === 'prompt' ? 'Chrome ne upar ijazat maangi ho to <b>Allow</b> dabayein aur ↻ Dobara. Warna: ' : '') + '<b>Is PC par label program nahi chal raha</b> (ek dafa ka setup):<br>1. <a href="./mg-label-setup.zip" download>⬇ Setup file</a> download karein → Extract.<br>2. <b>MG-LABEL-SETUP.bat</b> par double click → hara "HO GAYA".<br>3. <button class="lbC" data-lb="ping">↻ Dobara dekho</button> — Chrome poochhe to <b>Allow</b>.</div>'; }
+}
+function lbPaintSet() {
+  const box = $('lbSet'); if (!box) return; const S = lblS();
+  const nI = (k, lab, step = 1) => `<label>${lab}<input type="number" step="${step}" data-s="${k}" value="${S[k]}"></label>`;
+  box.innerHTML = `<div class="lbSetH">Label printer</div>
+    <div class="lbChips">${lbAg.printers.length ? lbAg.printers.map(p => `<button class="lbC${p === S.printer ? ' is-in' : ''}" data-lb="pr" data-v="${esc(p)}">${p === S.printer ? '✓ ' : ''}${esc(p)}</button>`).join('') : '<small class="muted">PC program se printers ki list nahi aayi</small>'}</div>
+    <div class="lbSetH">Label ka naap — Noor Traders jaisa: 3 · 32×25 mm · gap 3</div>
+    <div class="lbGrid">${nI('cols', 'Ek qatar mein')}${nI('w', 'Chaurai mm', 0.5)}${nI('h', 'Unchai mm', 0.5)}${nI('cg', 'Beech gap mm', 0.5)}${nI('rg', 'Neeche gap mm', 0.5)}${nI('xo', '← → khiskao mm', 0.5)}${nI('yo', '↑ ↓ khiskao mm', 0.5)}${nI('dens', 'Gehrai 0-15')}${nI('speed', 'Raftar 1-6')}</div>
+    <div class="lbChips"><button class="lbC${S.lang !== 'zpl' ? ' is-in' : ''}" data-lb="lang" data-v="epl">EPL</button><button class="lbC${S.lang === 'zpl' ? ' is-in' : ''}" data-lb="lang" data-v="zpl">ZPL</button><button class="lbC${S.flip ? ' is-in' : ''}" data-lb="flip">↻ Ulta 180°</button><button class="lbC" data-lb="reset">↺ Noor Traders jaisa</button></div>
+    <div class="lbChips"><button class="lbC" data-lb="test">🧪 Test label</button><button class="lbC" data-lb="cal">📏 Naap lo (naya roll)</button><a class="lbC" href="./mg-label-setup.zip" download>⬇ PC setup</a></div>
+    <p class="lbHint">Label kat raha ho to "← → khiskao" (− = baayein). Halka chhape to Gehrai barhayein. Kuch na chhape ya ajeeb likhai aaye to ZPL chunein. Naya roll lagaya ho to "📏 Naap lo".</p>`;
+}
+function lbInput(e) {
+  const t = e.target; if (!LB) return;
+  if (t.classList.contains('lbN')) {
+    const r = LB.rows[Number(t.dataset.i)]; if (!r) return;
+    r.n = Math.max(0, Math.min(999, Math.round(Number(t.value) || 0)));
+    if (r.n > 0 && !r.on) { r.on = true; const row = t.closest('.lbR'); row?.classList.remove('off'); const k = row?.querySelector('.lbK'); if (k) k.textContent = '✓'; }
+    lbPaintFoot(); return;
+  }
+  if (t.dataset.s && t.value !== '' && t.value !== '-') {
+    const k = t.dataset.s, S = lblS();
+    S[k] = clampN(t.value, LBL_LIM[k], LBL_DEF[k]);
+    if (['cols', 'dens', 'speed'].includes(k)) S[k] = Math.round(S[k]);
+    lblSave(S); lbPaintFoot();
+  }
+}
+function lbClick(e) {
+  const b = e.target.closest('[data-lb]'); if (!b || !LB) return;
+  const a = b.dataset.lb, S = lblS();
+  if (a === 'tog') { const r = LB.rows[Number(b.dataset.i)]; if (!r) return; r.on = !r.on; if (r.on && !r.n) r.n = 1; lbPaintRows(); lbPaintFoot(); }
+  else if (a === 'all') { const on = !LB.rows.every(r => r.on); LB.rows.forEach(r => { r.on = on; if (on && !r.n) r.n = 1; }); lbPaintRows(); lbPaintFoot(); }
+  else if (a === 'one') { LB.rows.forEach(r => { r.n = 1; }); lbPaintRows(); lbPaintFoot(); }
+  else if (a === 'stock') { LB.rows.forEach(r => { r.n = r.stock > 0 ? Math.min(999, Math.round(r.stock)) : 0; r.on = r.n > 0; }); lbPaintRows(); lbPaintFoot(); }
+  else if (a === 'set') { LB.set = !LB.set; $('lbSet').hidden = !LB.set; b.classList.toggle('is-in', LB.set); if (LB.set) lbPaintSet(); }
+  else if (a === 'pr') { S.printer = b.dataset.v; lblSave(S); lbPaintSet(); lbPaintPill(); }
+  else if (a === 'lang') { S.lang = b.dataset.v === 'zpl' ? 'zpl' : 'epl'; lblSave(S); lbPaintSet(); }
+  else if (a === 'flip') { S.flip = !S.flip; lblSave(S); lbPaintSet(); }
+  else if (a === 'reset') { lblSave({ ...LBL_DEF, printer: S.printer, lang: S.lang }); lbPaintSet(); lbPaintFoot(); }
+  else if (a === 'ping') lbPingPaint();
+  else if (a === 'test') lbSend([{ name: 'Test Kurta Shalwar', sub: 'M / White', rate: 2500, code: String(BC_START) }], 'MG test label', true);
+  else if (a === 'cal') lbRaw(S.lang === 'zpl' ? '~JC\n' : '\nxa\n', 'MG naap', '⏳ Printer roll ka naap le raha hai (2-3 khali label nikal sakte hain)', '✅ Naap ka hukum chala gaya');
+  else if (a === 'go') lbGo();
+}
+async function lbGo() {
+  if (!LB || LB.busy) return;
+  const it = items.find(x => x.id === LB.id); if (!it) return lbSt('✕ Item nahi mila', 'bad');
+  const pick = LB.rows.filter(r => r.on && r.n > 0);
+  if (!pick.length) return lbSt('✕ Koi label nahi chuna', 'bad');
+  const tot = pick.reduce((n, r) => n + r.n, 0);
+  if (tot > 300 && !confirm(`${tot} label chhapne hain — theek hai?`)) return;
+  if (!lbAg.ok) { await lbPingPaint(); if (!lbAg.ok) return lbSt('✕ PC ka label program nahi mila — upar hidayat dekhein', 'bad'); }
+  if (!lblS().printer) return lbSt('✕ ⚙ mein label printer chunein', 'bad');
+  LB.busy = true; const go = $('lbGo'); if (go) go.disabled = true;
+  try {
+    const need = pick.filter(r => !r.code).map(r => r.key);
+    if (need.length) {
+      lbSt('⏳ Naye barcode ban rahe…');
+      let got;
+      try { got = await ensureCodes(it.id, need); }
+      catch (err) { lbSt('✕ Barcode save nahi hua (internet?) — ' + (err.message || err), 'bad'); return; }
+      LB.rows.forEach(r => { if (got[r.key]) r.code = got[r.key]; });
+      lbPaintRows();
+    }
+    const bad = pick.find(r => !code128(r.code) || /["\\^~]/.test(r.code));
+    if (bad) { lbSt(`✕ Barcode "${bad.code}" label par nahi chhap sakta — Edit mein theek karein`, 'bad'); return; }
+    const labels = [];
+    for (const r of pick) for (let k = 0; k < r.n; k++) labels.push({ name: it.name, sub: r.label, rate: r.rate, code: r.code });
+    await lbSend(labels, 'MG ' + lblTxt(it.name, 30));
+  } finally { if (LB) LB.busy = false; const g = $('lbGo'); if (g) g.disabled = false; lbPaintFoot(); }
+}
+async function lbSend(labels, docName, fill = false) {
+  const S = lblS();
+  if (fill) while (labels.length < S.cols) labels.push(labels[0]);
+  const data = (S.lang === 'zpl' ? zplJob : eplJob)(lblRows(labels, S), S);
+  return lbRaw(data, docName, `⏳ ${labels.length} label printer ko ja rahe…`, `✅ ${labels.length} label printer ko chale gaye`);
+}
+async function lbRaw(data, docName, wait, done) {
+  if (!lbAg.ok) { await lbPingPaint(); if (!lbAg.ok) { lbSt('✕ PC ka label program nahi mila', 'bad'); return false; } }
+  const S = lblS();
+  if (!S.printer) { lbSt('✕ ⚙ mein label printer chunein', 'bad'); return false; }
+  lbSt(wait);
+  try {
+    const r = await lblCall('/print', { printer: S.printer, data: b64(data), doc: docName }, 20000);
+    if (r && r.ok) { lbSt(done, 'ok'); return true; }
+    lbSt('✕ ' + (r?.err || 'Print nahi hua'), 'bad'); return false;
+  } catch { lbAg.ok = false; lbPaintPill(); lbSt('✕ PC program se rabta nahi hua', 'bad'); return false; }
+}
+window.__mgLbl = { code128, modulesOf, lblLayout, lblRows, eplJob, zplJob, lblPreview, lblS };   // jaanch ke liye (console)
 
 // ---------- CATEGORIES ----------
 function renderCats(m) {
@@ -865,7 +1179,7 @@ function renderSettings(m) {
 
 
 // ---------- Version + auto update ----------
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 let newVersion = '', swWaiting = null, snoozeUntil = 0;
 paintBrand();
 const setVerText = () => { const v = $('verNow'); if (v) v.textContent = 'Mohsin Garments POS v' + APP_VERSION; };

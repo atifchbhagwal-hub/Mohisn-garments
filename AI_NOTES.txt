@@ -103,3 +103,35 @@ Alag app hai — Noor Traders / Blue Khata se koi talluq nahi (na code share, na
   (pcs/Rupay), purane din ke bills, reprint, nayi sale ka live aana, reload par dobara fetch na hona — sab totals mock data se match, koi JS error nahi.
 - Aage / yaad rakhein: repo mein sale save abhi bhi runTransaction se hai (internet zaroori, offline save nahi hoti). Pehle ki "tez + offline save"
   (writeBatch, mg-last-no) wali baat repo mein nahi hai — malik chahe to alag update.
+
+2026-11-25 — v1.5.0: Barcode label (Zebra GK888t) — Items ka "🏷 Barcode" chip + PC program mg-label
+- Malik: "barcode banane wali screen, items ke saath barcode ka chip · size Noor Traders wala (3 label ek qatar, 32x25 mm) · popup nahi, auto print".
+- Items list: har item ke aage chip "🏷 Barcode" (sab variants ke barcode hon to hara "✓"). Items screen sirf malik.
+- Chip -> khirki (labelSheet): har size/color ki line ☑ + kitne label (default stock; stock 0 / minus = 1) + barcode ya "print par banega".
+  Chips: ☑ Sab · 1 har ek · 📦 Stock jitne. Neeche SVG namoona (pehli qatar, asal naap) + "🖨 Print · N label (k khali)" + status ⏳ / ✅ / ✕.
+- Barcode banana (ensureCodes): sirf print par, sirf jin ka barcode khali. runTransaction: config/barcode {last} (shuru 20000000 -> pehla 20000001, 8 hindse)
+  + item ka TAAZA doc parh kar sirf khali barcode bharta hai (variants array ya item.barcode) — sale ka stock kabhi nahi mitta. Pehle se laga (manual / EAN) barcode wahi.
+  Memory ke sab barcodes se takrane wala number chhor deta hai. Internet na ho = ✕ "Barcode save nahi hua" aur print NAHI (warna scan par item na milta).
+  Rules mein koi badlaav nahi (config/barcode = malik; owner() sab likh sakta hai). config/counter mein naya field KABHI nahi (mulazim ka sale rule keys().hasOnly(['sale'])).
+- Print: browser kisi khaas printer par bina khirki nahi chhaap sakta -> PC program "mg-label" (mg-label.ps1, Windows PowerShell 5.1, C:\mg-label,
+  Startup mein mg-label.vbs chupke chalata hai). Sirf 127.0.0.1:47920 (TcpListener + chhota HTTP). Origin sirf https://atifchbhagwal-hub.github.io
+  (aur http://localhost / 127.0.0.1 jaanch ke liye). GET /ping {ok,v,pc,printers[]} · POST /print (text/plain JSON {printer, data: base64 RAW, doc})
+  -> winspool RAW (MgRaw.Send) -> {ok} / {ok:false, err}. Printer ka naam installed list mein na ho = mana. Bill wala Epson is se kabhi nahi chhoota.
+- Chrome Local Network Access: https site -> 127.0.0.1 = pehli dafa Chrome "Allow?" poochhta hai (fetch mein targetAddressSpace:'loopback').
+  navigator.permissions 'loopback-network': denied = khirki mein Site settings ki hidayat · prompt = "⚠ Allow baqi" · program na chale = setup ki hidayat + ⬇ link.
+- Label naqsha (lblLayout, 8 dot = 1 mm): dukaan naam (EPL font 1) · item naam (font 2, 2 line tak) · size/color (font 1) · Rs rate (font 4) · Code128 + number.
+  Sab beech mein (upar-neeche bhi). EPL (default) eplJob: q(qatar chaurai) Q(unchai,gap) S D ZT/ZB, har qatar N … P<n> (lagatar ek jaisi qatarein = ek P).
+  ZPL (⚙ chip) zplJob: ~SD, ^XA ^PW ^LL ^PR ^PON/^POI, ^FB centered text, ^BY ^BCN…A, ^PQ. Khirki ka namoona (lblPreview SVG) bhi wahi naqsha.
+  Code128 apna encoder (code128) sirf namoona + barcode beech mein rakhne ke liye; asal bars printer banata hai (EPL "1" / ZPL mode A).
+  Lamba barcode (13 hindse) label ki poori chaurai le sakta hai — 1-dot patli line scan nahi hoti.
+- Setting har PC ki (localStorage 'mg-lbl'): printer (khud: naam mein gk888/zebra/ztc/zdesigner/tlp/label), cols 3, w 32, h 25, cg 3, rg 3
+  (Noor Traders label-print DEFAULTS jaisa), xo/yo khiskao mm, dens 10, speed 3, lang epl|zpl, flip. ⚙ mein: printer chips, naap, EPL/ZPL,
+  ↻ Ulta 180°, ↺ Noor Traders jaisa, 🧪 Test label, 📏 Naap lo (EPL xa / ZPL ~JC), ⬇ PC setup.
+- PC setup: mg-label-setup.zip (repo mein, khirki se download) = MG-LABEL-SETUP.bat + mg-label.ps1 + PARHEIN.txt (dono raw files bhi repo mein).
+  Bat: C:\mg-label copy + Unblock-File, Startup vbs, purana mg-label band ($PID chhor kar), shuru, /ping se hara "HO GAYA".
+  .ps1 / .bat sirf ASCII + CRLF (PowerShell 5.1 bina BOM file ANSI parhta hai). Log C:\mg-label\mg-label.log (512 KB par .old). mg-label.ps1 badlo to zip bhi dobara banao.
+- Test (sandbox): Chrome 153 + mock Firebase + ASLI mg-label.ps1 (pwsh 7 Linux, MG_FAKE_PRINTERS; Windows ke ilawa RAW file mein likhta hai): ping, printer khud chuna,
+  8 label (3 qatar), naye barcode 20000001/2, khirki khuli hone ke dauran stock badla to wahi raha, single item, ZPL test, naap, offline ✕, origin 403,
+  ghalat printer, atka client. Namoona barcode zxing se decode (20000001, 8961100023387, AB-12). ASAL Zebra par test NAHI hua — pehla test label malik ke saamne.
+- Versions 1.5.0: version.json, sw.js V, app.js APP_VERSION + config import, index.html ?v=.
+- Aage / yaad: phone se label (PC ke ilawa) abhi nahi — chahiye ho to Firestore job + PC program. Bill print (Epson, window.print) wala tareeqa wahi.
